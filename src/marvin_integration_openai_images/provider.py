@@ -247,16 +247,7 @@ class OpenAIImagesProvider(IntegrationProvider):
         body = {"model": model, "prompt": prompt, "n": int((args or {}).get("count") or 1), "size": _size(args, cfg)}
         body.update(_options(args or {}, cfg, model))
 
-        try:
-            resp = ctx.http.post(_ENDPOINT, json=body, headers={"Authorization": f"Bearer {ctx.secret}"}, timeout=_TIMEOUT)
-        except Exception as e:  # surface transport/guard failures cleanly
-            ctx.logger.warning(f"[openai_images] request failed: {e}")
-            raise ValueError(f"OpenAI images request failed: {e}") from e
-
-        if not resp.ok:
-            raise ValueError(f"OpenAI images returned HTTP {resp.status_code}: {resp.text[:200]}")
-
-        payload = resp.json()
+        payload = self._post(ctx, _ENDPOINT, "request", json=body)
         images: list[dict] = []
         for item in payload.get("data", []):
             if item.get("b64_json"):
@@ -266,16 +257,20 @@ class OpenAIImagesProvider(IntegrationProvider):
 
         # Surface usage so the core can log cost against the monthly AI spend (data only — the
         # provider stays DB-free). The images API returns token usage for gpt-image-* models.
-        result: dict = {"images": images}
-        u = payload.get("usage") or {}
-        result["usage"] = {
-            "provider_type": "openai",
-            "model": model,
-            "input_tokens": u.get("input_tokens", 0),
-            "output_tokens": u.get("output_tokens", 0),
-            "total_tokens": u.get("total_tokens", (u.get("input_tokens", 0) + u.get("output_tokens", 0))),
-        }
-        return result
+        return {"images": images, "usage": _usage(payload, model)}
+
+    @staticmethod
+    def _post(ctx: IntegrationContext, url: str, what: str, *, content_type: str = "", **body) -> dict:
+        """POST to the images API and give its JSON answer; ``what`` names the request in a failure."""
+        headers = {"Authorization": f"Bearer {ctx.secret}", **({"Content-Type": content_type} if content_type else {})}
+        try:
+            resp = ctx.http.post(url, headers=headers, timeout=_TIMEOUT, **body)
+        except Exception as e:  # surface transport/guard failures cleanly
+            ctx.logger.warning(f"[openai_images] {what} failed: {e}")
+            raise ValueError(f"OpenAI images {what} failed: {e}") from e
+        if not resp.ok:
+            raise ValueError(f"OpenAI images returned HTTP {resp.status_code}: {resp.text[:200]}")
+        return resp.json()
 
     def _list_models(self, ctx: IntegrationContext) -> dict:
         """The image models this key can use — free, and the plain way to see that the key works."""
@@ -306,30 +301,27 @@ class OpenAIImagesProvider(IntegrationProvider):
         body, content_type = _multipart(
             fields, [(name, f"image-{i}.{mime.split('/')[-1]}", mime, data) for i, (data, mime) in enumerate(pictures, 1)]
         )
-        try:
-            resp = ctx.http.post(
-                _EDIT_ENDPOINT, data=body, headers={"Authorization": f"Bearer {ctx.secret}", "Content-Type": content_type}, timeout=_TIMEOUT
-            )
-        except Exception as e:  # surface transport/guard failures cleanly
-            ctx.logger.warning(f"[openai_images] edit request failed: {e}")
-            raise ValueError(f"OpenAI images edit request failed: {e}") from e
-        if not resp.ok:
-            raise ValueError(f"OpenAI images returned HTTP {resp.status_code}: {resp.text[:200]}")
-        payload = resp.json()
+        payload = self._post(ctx, _EDIT_ENDPOINT, "edit request", data=body, content_type=content_type)
         first = next(iter(payload.get("data") or []), {})
         if not first.get("b64_json") and not first.get("url"):
             raise ValueError("OpenAI images returned no picture.")
-        u = payload.get("usage") or {}
         return {
             **({"image_b64": first["b64_json"]} if first.get("b64_json") else {"url": first["url"]}),
-            "usage": {
-                "provider_type": "openai",
-                "model": model,
-                "input_tokens": u.get("input_tokens", 0),
-                "output_tokens": u.get("output_tokens", 0),
-                "total_tokens": u.get("total_tokens", (u.get("input_tokens", 0) + u.get("output_tokens", 0))),
-            },
+            "usage": _usage(payload, model),
         }
+
+
+def _usage(payload: dict, model: str) -> dict:
+    """The call's token usage, which Marvin logs against the AI spend (the images API reports it for gpt-image models)."""
+    u = payload.get("usage") or {}
+    input_tokens, output_tokens = u.get("input_tokens", 0), u.get("output_tokens", 0)
+    return {
+        "provider_type": "openai",
+        "model": model,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": u.get("total_tokens", input_tokens + output_tokens),
+    }
 
 
 def _pictures(args: dict) -> list[tuple[bytes, str]]:
