@@ -20,7 +20,7 @@ resolves to it automatically.
 | | |
 |---|---|
 | **Credential** | `api_key` — an OpenAI key with image access |
-| **Config** | `model` (`gpt-image-2`; `gpt-image-1-mini` for drafts; `gpt-image-1` was retired on 2026-10-23), `size` (the picture's pixels: `1024x1024`, `1536x1024`, `1024x1536`, `auto`), `quality` (`auto`/`low`/`medium`/`high`), `output_format` (`png`/`jpeg`/`webp`) |
+| **Config** | `model` (`gpt-image-2.6-sunburst`; `gpt-image-2.6-flare` for fast drafts; `gpt-image-2` until 2027-02-10), `size` (the picture's pixels: `1024x1024`, `1536x1024`, `1024x1536`, `auto`, or another `WIDTHxHEIGHT`), `quality` (`auto`/`low`/`medium`/`high`/`xhigh`/`max`; `gpt-image-2` stops at `high`), `output_format` (`png`/`jpeg`/`webp`) |
 | **Check connection** | real: the key is tried against OpenAI and the configured model must be one it can use |
 | **Action** | `generate` — `{ "prompt", "count": 1, "quality"?, "output_format"?, "background"? }` → `{ "images": [{ "image_b64" }], "usage" }` (paid, approval) |
 | **Action** | `edit` — `{ "prompt", "image_b64", "image_mime"?, "quality"?, "output_format"?, "background"?, "fidelity"? }` → `{ "image_b64", "usage" }` (paid, approval) |
@@ -34,10 +34,17 @@ The guide (`guide.md`, SDK 0.9.0) tells Marvin's agents the models, the cost and
 |---|---|
 | **Capabilities** | `image.generate` (`generate`), `image.edit` (`edit`) |
 | **Credential** | `api_key` — an OpenAI API key |
-| **Config** | `model` (default `gpt-image-2`), `size` (default `1024x1024`) |
+| **Config** | `model` (default `gpt-image-2.6-sunburst`), `size` (default `1024x1024`) |
 | **generate** | in `{prompt, count?}` → out `{images: [{image_b64}]}` |
-| **edit** | in `{prompt, image_b64, image_mime?, quality?, output_format?, background? auto\|transparent\|opaque, fidelity? high\|low}` → out `{image_b64}`; the picture goes to `/v1/images/edits` as a file, with `input_fidelity` (default high) so its details stay; a transparent background comes back as PNG. In a Marvin workflow, the integration step's `source` fills `image_b64`, and the result is kept as a version of that picture. |
+| **edit** | in `{prompt, image_b64, image_mime?, quality?, output_format?, background? auto\|transparent\|opaque, fidelity? high\|low}` → out `{image_b64}`; the picture goes to `/v1/images/edits` as a file (`fidelity` is accepted but not sent: no current model takes it); a transparent background comes back as PNG. In a Marvin workflow, the integration step's `source` fills `image_b64`, and the result is kept as a version of that picture. |
 | **Cost / approval** | both `cost_hint="paid"`, `requires_approval=True` |
+
+## Models OpenAI has shut down
+
+A connection set to `gpt-image-1` (shut down 2026-10-23), `gpt-image-1-mini`, `gpt-image-1.5` or `chatgpt-image-latest`
+(2026-12-01) fails with a message naming the replacements, and nothing is sent. The same will happen to `gpt-image-2`
+on 2027-02-10. The model is never switched for you, because the replacement may be billed differently. Dates:
+[OpenAI deprecations](https://developers.openai.com/api/docs/deprecations).
 
 Generation is slow, so the provider sets a generous 120s HTTP timeout; the resolver caps
 wall-clock on its side.

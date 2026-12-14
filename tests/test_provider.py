@@ -2,11 +2,29 @@
 
 import base64
 import logging
+from datetime import date
 
 import pytest
 from marvin_integration_sdk import IntegrationContext, Response
 
 from marvin_integration_openai_images import OpenAIImagesProvider
+from marvin_integration_openai_images import provider as provider_module
+
+_SUNBURST, _FLARE = "gpt-image-2.6-sunburst", "gpt-image-2.6-flare"
+# What the stubbed account can use: it still lists shut-down ids, so the plugin's own refusal is what is under test.
+_LISTED = ("gpt-image-1-mini", "gpt-image-2", _FLARE, _SUNBURST)
+
+
+@pytest.fixture(autouse=True)
+def today(monkeypatch):
+    """Shutdown dates are compared with the clock: pin it, and let a test move it."""
+
+    def on(day: date):
+        monkeypatch.setattr(provider_module, "_today", lambda: day, raising=False)
+
+    on(date(2026, 12, 14))
+    return on
+
 
 _LOG = logging.getLogger("test")
 _FAKE_B64 = base64.b64encode(b"fake-png").decode()
@@ -17,6 +35,7 @@ class _StubHttp:
         self.status = status
         self.payload = payload if payload is not None else {"data": [{"b64_json": _FAKE_B64}]}
         self.last = None
+        self.last_get = None
 
     def get(self, url, *, headers=None, timeout=15):
         import json as _json
@@ -25,12 +44,12 @@ class _StubHttp:
         if url.endswith("/v1/models"):
             return Response(
                 status_code=200,
-                content=_json.dumps({"data": [{"id": m} for m in ("gpt-4.1", "gpt-image-1", "gpt-image-1-mini", "gpt-image-2")]}).encode(),
+                content=_json.dumps({"data": [{"id": m} for m in ("gpt-4.1", *_LISTED)]}).encode(),
             )
         model = url.rsplit("/", 1)[1]
         if self.status == 401:
             return Response(status_code=401, content=b'{"error":"bad key"}')
-        return Response(status_code=200 if model in ("gpt-image-1", "gpt-image-1-mini", "gpt-image-2") else 404, content=b"{}")
+        return Response(status_code=200 if model in _LISTED else 404, content=b"{}")
 
     def post(self, url, *, json=None, data=None, headers=None, timeout=15):
         import json as _json
@@ -65,8 +84,9 @@ def test_list_models_is_free_and_says_whether_the_configured_model_is_usable():
     action = next(a for a in OpenAIImagesProvider.actions if a.key == "list_models")
     assert action.cost_hint == "free" and not action.requires_approval
     out = OpenAIImagesProvider().run_action("list_models", {}, _ctx(config={"model": "gpt-image-2"}))
-    assert out == {"models": ["gpt-image-1", "gpt-image-1-mini", "gpt-image-2"], "configured": "gpt-image-2", "available": True}
+    assert out == {"models": ["gpt-image-2", _FLARE, _SUNBURST], "configured": "gpt-image-2", "available": True}  # no shut-down one
     assert OpenAIImagesProvider().run_action("list_models", {}, _ctx(config={"model": "gpt-image-9"}))["available"] is False
+    assert OpenAIImagesProvider().run_action("list_models", {}, _ctx(config={"model": "gpt-image-1-mini"}))["available"] is False
 
 
 def test_generate_sends_quality_format_and_background_for_gpt_image_models():
@@ -81,7 +101,7 @@ def test_generate_sends_quality_format_and_background_for_gpt_image_models():
     OpenAIImagesProvider().run_action(
         "generate",
         {"prompt": "a lantern", "background": "transparent"},
-        _ctx(config={"model": "gpt-image-1-mini", "output_format": "webp"}, http=http),
+        _ctx(config={"model": _FLARE, "output_format": "webp"}, http=http),
     )
     assert (http.last["json"]["quality"], http.last["json"]["output_format"], http.last["json"]["background"]) == ("auto", "webp", "transparent")
     with pytest.raises(ValueError, match="transparent background needs png or webp"):
@@ -96,7 +116,8 @@ def test_the_guide_ships_and_names_the_models():
     from marvin_integration_sdk import load_guide
 
     guide = load_guide(OpenAIImagesProvider)
-    assert guide.startswith("# OpenAI Images") and "gpt-image-2" in guide and "gpt-image-1-mini" in guide and "List image models" in guide
+    assert guide.startswith("# OpenAI Images") and _SUNBURST in guide and _FLARE in guide and "List image models" in guide
+    assert "2027-02-10" in guide  # when gpt-image-2 stops
 
 
 def test_generate_returns_canonical_output():
@@ -156,17 +177,16 @@ def test_edit_sends_the_picture_as_a_file_and_returns_one_image():
         ("output_format", b"png"),
     ):
         assert f'name="{field}"\r\n\r\n'.encode() + value in body, field
-    assert b'name="input_fidelity"' not in body  # gpt-image-2 (the default) refuses the field
+    assert b'name="input_fidelity"' not in body  # not documented for the default model
 
 
-def test_edit_sends_fidelity_only_to_the_model_that_takes_it():
+@pytest.mark.parametrize("model", [_SUNBURST, _FLARE, "gpt-image-2"])
+def test_a_steps_fidelity_is_accepted_but_not_sent(model):
     http = _StubHttp()
-    OpenAIImagesProvider().run_action(
-        "edit",
-        {"prompt": "x", "image_b64": base64.b64encode(_PICTURE).decode()},
-        _ctx(config={"model": "gpt-image-1.5"}, http=http),
+    out = OpenAIImagesProvider().run_action(
+        "edit", {"prompt": "x", "image_b64": _FAKE_B64, "fidelity": "high"}, _ctx(config={"model": model}, http=http)
     )
-    assert b'name="input_fidelity"\r\n\r\nhigh' in http.last["data"]
+    assert out["image_b64"] == _FAKE_B64 and b'name="input_fidelity"' not in http.last["data"]
 
 
 def _picture_b64(tag: bytes) -> str:
@@ -253,7 +273,7 @@ def test_edit_takes_the_connections_quality_and_format_and_a_step_may_override_t
 
 
 def test_edit_keeps_a_transparent_background_in_png_unless_the_step_says_otherwise():
-    config = {"model": "gpt-image-1-mini", "output_format": "jpeg"}
+    config = {"model": _FLARE, "output_format": "jpeg"}
     http = _StubHttp()
     _edit_with({"background": "transparent"}, config, http)
     assert (_field(http, "output_format"), _field(http, "background")) == ("png", "transparent")
@@ -266,3 +286,72 @@ def test_edit_keeps_a_transparent_background_in_png_unless_the_step_says_otherwi
 def test_edit_declares_the_quality_and_format_a_step_may_set():
     edit = next(a for a in OpenAIImagesProvider.actions if a.key == "edit")
     assert {"quality", "output_format", "background"} <= set(edit.input_schema["properties"])
+
+
+# ── models ────────────────────────────────────────────────────────────────────
+def test_a_connection_with_no_model_uses_sunburst_for_generate_and_edit():
+    assert OpenAIImagesProvider.config_schema["properties"]["model"]["default"] == _SUNBURST
+    http = _StubHttp()
+    out = OpenAIImagesProvider().run_action("generate", {"prompt": "x"}, _ctx(http=http))
+    assert http.last["json"]["model"] == _SUNBURST and out["usage"]["model"] == _SUNBURST
+    http = _StubHttp()
+    _edit(http)
+    assert f'name="model"\r\n\r\n{_SUNBURST}'.encode() in http.last["data"]
+
+
+@pytest.mark.parametrize(
+    ("model", "shutdown"),
+    [
+        ("gpt-image-1", "2026-10-23"),
+        ("gpt-image-1-mini", "2026-12-01"),
+        ("gpt-image-1.5", "2026-12-01"),
+        ("gpt-image-1.5-2025-12-16", "2026-12-01"),
+        ("chatgpt-image-latest", "2026-12-01"),
+    ],
+)
+def test_a_shut_down_model_is_refused_with_what_to_do_and_nothing_is_sent(model, shutdown):
+    http = _StubHttp()
+    ctx = _ctx(config={"model": model}, http=http)
+    p = OpenAIImagesProvider()
+    for key, args in (("generate", {"prompt": "x"}), ("edit", {"prompt": "x", "image_b64": _FAKE_B64})):
+        with pytest.raises(ValueError) as refused:
+            p.run_action(key, args, ctx)
+        why = str(refused.value)
+        assert model in why and shutdown in why and _SUNBURST in why and _FLARE in why and "billed differently" in why
+    status, told = p.check(ctx)
+    assert status == "error" and told == why
+    assert http.last is None and http.last_get is None
+
+
+@pytest.mark.parametrize("model", ["gpt-image-2", "gpt-image-2-2026-04-21"])
+def test_gpt_image_2_works_until_the_day_it_shuts_down(model, today):
+    today(date(2027, 2, 9))
+    http = _StubHttp()
+    OpenAIImagesProvider().run_action("generate", {"prompt": "x"}, _ctx(config={"model": model}, http=http))
+    assert http.last["json"]["model"] == model
+    today(date(2027, 2, 10))
+    http = _StubHttp()
+    with pytest.raises(ValueError, match="2027-02-10"):
+        OpenAIImagesProvider().run_action("generate", {"prompt": "x"}, _ctx(config={"model": model}, http=http))
+    assert http.last is None
+
+
+@pytest.mark.parametrize("quality", ["xhigh", "max"])
+@pytest.mark.parametrize("model", [_SUNBURST, _FLARE])
+def test_the_2_6_models_take_the_two_higher_qualities(model, quality):
+    http = _StubHttp()
+    OpenAIImagesProvider().run_action("generate", {"prompt": "x", "quality": quality}, _ctx(config={"model": model}, http=http))
+    assert http.last["json"]["quality"] == quality
+    http = _StubHttp()
+    _edit_with({}, {"model": model, "quality": quality}, http)
+    assert _field(http, "quality") == quality
+
+
+@pytest.mark.parametrize("quality", ["xhigh", "max"])
+def test_gpt_image_2_refuses_the_higher_qualities_before_any_request(quality):
+    http = _StubHttp()
+    with pytest.raises(ValueError, match="takes quality auto, low, medium or high"):
+        OpenAIImagesProvider().run_action("generate", {"prompt": "x", "quality": quality}, _ctx(config={"model": "gpt-image-2"}, http=http))
+    with pytest.raises(ValueError, match="takes quality auto, low, medium or high"):
+        _edit_with({}, {"model": "gpt-image-2", "quality": quality}, http)
+    assert http.last is None

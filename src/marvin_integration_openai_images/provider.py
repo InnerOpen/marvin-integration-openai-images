@@ -2,8 +2,7 @@
 
 * ``generate`` — in ``{prompt, count?}`` → out ``{images: [{image_b64}]}``.
 * ``edit`` — in ``{prompt, image_b64?, image_mime?, reference_images?, background?, fidelity?}`` → out ``{image_b64}``: the
-  picture changed as the prompt says (its background removed, set in a new scene, a seasonal variant), keeping its details
-  (``input_fidelity: high``, on the models that take it). Marvin fills ``image_b64`` from the workflow step's ``source`` and keeps
+  picture changed as the prompt says (its background removed, set in a new scene, a seasonal variant). Marvin fills ``image_b64`` from the workflow step's ``source`` and keeps
   the result as a version of that picture; ``reference_images`` (the step's ``references``: up to 16 pictures in all, e.g.
   a character's master and a style sheet) make a new picture that goes by them all.
 
@@ -13,6 +12,7 @@ Pure with respect to Marvin — it gets the API key + config + http, and returns
 import base64
 import re
 import uuid
+from datetime import UTC, date, datetime
 from typing import ClassVar
 
 from marvin_integration_sdk import (
@@ -27,9 +27,38 @@ from marvin_integration_sdk import (
 _ENDPOINT = "https://api.openai.com/v1/images/generations"
 _EDIT_ENDPOINT = "https://api.openai.com/v1/images/edits"
 _MODELS_ENDPOINT = "https://api.openai.com/v1/models"
-_DEFAULT_MODEL = "gpt-image-2"  # gpt-image-1 was shut down on 2026-10-23 (OpenAI SDK docs)
-_QUALITIES = ("auto", "low", "medium", "high")
+_DEFAULT_MODEL = "gpt-image-2.6-sunburst"  # OpenAI: "detailed visual work"
+_FAST_MODEL = "gpt-image-2.6-flare"  # OpenAI: "fast iteration"; the same price per token as Sunburst
+# OpenAI's shutdown dates (developers.openai.com/api/docs/deprecations, read 2026-12-14). From its date a model is refused, not swapped for a
+# replacement: which one to take, and what it then costs, is the connection owner's choice.
+_SHUTDOWNS = {
+    "gpt-image-1": date(2026, 10, 23),
+    "gpt-image-1-mini": date(2026, 12, 1),
+    "gpt-image-1.5": date(2026, 12, 1),
+    "gpt-image-1.5-2025-12-16": date(2026, 12, 1),
+    "chatgpt-image-latest": date(2026, 12, 1),
+    "gpt-image-2": date(2027, 2, 10),
+    "gpt-image-2-2026-04-21": date(2027, 2, 10),
+}
+_QUALITIES = ("auto", "low", "medium", "high", "xhigh", "max")
+_HIGHER_QUALITIES = ("xhigh", "max")
+_NO_HIGHER_QUALITIES = ("gpt-image-2", "gpt-image-2-2026-04-21")
 _SIZE = re.compile(r"^\d{3,4}x\d{3,4}$")
+
+
+def _today() -> date:
+    return datetime.now(UTC).date()
+
+
+def _shut_down(model: str) -> str | None:
+    """Why `model` can't be used any more, and what to set instead; None while it still works."""
+    gone = _SHUTDOWNS.get(model)
+    if gone is None or _today() < gone:
+        return None
+    return (
+        f"OpenAI shut down the model “{model}” on {gone}. Set the connection's model to {_DEFAULT_MODEL} (detailed work) "
+        f"or {_FAST_MODEL} (fast iteration). It isn't switched for you: the replacement may be billed differently."
+    )
 
 
 def _size(args: dict, cfg: dict) -> str:
@@ -43,13 +72,15 @@ def _size(args: dict, cfg: dict) -> str:
 _FORMATS = ("png", "jpeg", "webp")
 
 
-def _options(args: dict, cfg: dict) -> dict:
+def _options(args: dict, cfg: dict, model: str) -> dict:
     """`quality`, `output_format` and `background` for a generate or edit request: the step's own, else the connection's."""
     quality = args.get("quality") or cfg.get("quality") or "auto"
     fmt = args.get("output_format") or cfg.get("output_format") or "png"
     background = args.get("background") or "auto"
     if quality not in _QUALITIES or fmt not in _FORMATS:
         raise ValueError(f"quality must be one of {', '.join(_QUALITIES)} and output_format one of {', '.join(_FORMATS)}.")
+    if quality in _HIGHER_QUALITIES and model in _NO_HIGHER_QUALITIES:
+        raise ValueError(f"“{model}” takes quality auto, low, medium or high; xhigh and max need {_DEFAULT_MODEL} or {_FAST_MODEL}.")
     if background == "transparent" and fmt == "jpeg":
         raise ValueError("A transparent background needs png or webp, not jpeg.")
     return {"quality": quality, "output_format": fmt, **({"background": background} if background != "auto" else {})}
@@ -59,7 +90,7 @@ _QUALITY_INPUT = {
     "type": "string",
     "title": "Quality",
     "enum": list(_QUALITIES),
-    "description": "low is quick and cheap, high is slow and detailed; default from the connection.",
+    "description": "low is for quick drafts; higher is for finals. xhigh and max are not for gpt-image-2. Default from the connection.",
 }
 _FORMAT_INPUT = {"type": "string", "title": "Picture format", "enum": list(_FORMATS), "description": "Default from the connection."}
 _MAX_EDIT_BYTES = 50 * 1024 * 1024  # the edits API's limit per image
@@ -87,13 +118,15 @@ class OpenAIImagesProvider(IntegrationProvider):
                 "type": "string",
                 "title": "Model",
                 "default": _DEFAULT_MODEL,
-                "description": "gpt-image-2 for finals, gpt-image-1-mini for drafts. (gpt-image-1 is retired.)",
+                "description": f"{_DEFAULT_MODEL} for detailed work, {_FAST_MODEL} for fast drafts (the same price per token). "
+                "gpt-image-2 works until 2027-02-10.",
             },
             "size": {
                 "type": "string",
                 "title": "Size (pixels)",
                 "default": "1024x1024",
-                "description": "The generated picture's dimensions: 1024x1024 (square), 1536x1024 (landscape), 1024x1536 (portrait) or auto.",
+                "description": "The picture's dimensions: 1024x1024 (square), 1536x1024 (landscape), 1024x1536 (portrait), auto, or another "
+                "width x height (multiples of 16, no edge over 3840, at most 3:1, 655,360 to 8,294,400 pixels).",
             },
             "quality": {
                 "type": "string",
@@ -176,7 +209,12 @@ class OpenAIImagesProvider(IntegrationProvider):
                         },
                     },
                     "background": {"type": "string", "title": "Background", "enum": ["auto", "transparent", "opaque"], "default": "auto"},
-                    "fidelity": {"type": "string", "title": "Keep the details", "enum": ["high", "low"], "default": "high"},
+                    "fidelity": {
+                        "type": "string",
+                        "title": "Keep the details",
+                        "enum": ["high", "low"],
+                        "description": "No current model takes this; it is accepted so that steps which set it still run.",
+                    },
                 },
                 "required": ["prompt"],
             },
@@ -208,6 +246,8 @@ class OpenAIImagesProvider(IntegrationProvider):
         if not ctx.secret.startswith("sk-"):
             return ("error", "That doesn't look like an OpenAI API key (should start with sk-).")
         model = self._model(ctx)
+        if gone := _shut_down(model):
+            return ("error", gone)
         try:
             resp = ctx.http.get(f"{_MODELS_ENDPOINT}/{model}", headers={"Authorization": f"Bearer {ctx.secret}"}, timeout=20)
         except Exception as e:  # noqa: BLE001 — the message is the diagnosis
@@ -224,6 +264,13 @@ class OpenAIImagesProvider(IntegrationProvider):
     def _model(ctx: IntegrationContext) -> str:
         return (ctx.config or {}).get("model") or _DEFAULT_MODEL
 
+    def _usable_model(self, ctx: IntegrationContext) -> str:
+        """The connection's model for a paid call: a shut-down one is refused here, before anything is sent."""
+        model = self._model(ctx)
+        if gone := _shut_down(model):
+            raise ValueError(gone)
+        return model
+
     def run_action(self, key: str, args: dict, ctx: IntegrationContext) -> dict:
         if key not in ("generate", "edit", "list_models"):
             raise NotImplementedError(f"openai_images has no action '{key}'")
@@ -238,16 +285,16 @@ class OpenAIImagesProvider(IntegrationProvider):
             raise ValueError("A 'prompt' is required.")
 
         cfg = ctx.config or {}
-        model = self._model(ctx)
+        model = self._usable_model(ctx)
         # No response_format: newer image endpoints reject it, and the gpt-image models return b64_json.
         body = {"model": model, "prompt": prompt, "n": int((args or {}).get("count") or 1), "size": _size(args, cfg)}
-        body.update(_options(args or {}, cfg))
+        body.update(_options(args or {}, cfg, model))
 
         payload = self._post(ctx, _ENDPOINT, "request", json=body)
         images = [{"image_b64": item["b64_json"]} for item in payload.get("data", []) if item.get("b64_json")]
 
-        # Surface usage so the core can log cost against the monthly AI spend (data only — the
-        # provider stays DB-free). The images API returns token usage.
+        # Surface usage so the core can record the call and its cost (data only — the provider
+        # stays DB-free). The images API returns token usage.
         return {"images": images, "usage": _usage(payload, model)}
 
     @staticmethod
@@ -269,7 +316,7 @@ class OpenAIImagesProvider(IntegrationProvider):
         if not resp.ok:
             raise ValueError(f"OpenAI returned HTTP {resp.status_code}: {resp.text[:200]}")
         ids = sorted(m.get("id") for m in (resp.json().get("data") or []) if isinstance(m, dict) and m.get("id"))
-        models = [i for i in ids if "image" in i]
+        models = [i for i in ids if "image" in i and not _shut_down(i)]
         configured = self._model(ctx)
         return {"models": models, "configured": configured, "available": configured in models}
 
@@ -281,13 +328,11 @@ class OpenAIImagesProvider(IntegrationProvider):
         if not pictures:
             raise ValueError("No picture to go by: set the workflow step's source or references.")
         cfg = ctx.config or {}
-        model = self._model(ctx)
+        model = self._usable_model(ctx)
         # A transparent edit comes back as png unless the step itself asks for another format.
         if args.get("background") == "transparent":
             cfg = {**cfg, "output_format": "png"}
-        fields = {"model": model, "prompt": prompt, "size": _size(args, cfg), **_options(args, cfg)}
-        if model.startswith("gpt-image-1.5"):  # only this one takes it high; gpt-image-2 refuses the field, 1-mini is always low
-            fields["input_fidelity"] = args.get("fidelity") or "high"
+        fields = {"model": model, "prompt": prompt, "size": _size(args, cfg), **_options(args, cfg, model)}
         name = "image[]" if len(pictures) > 1 else "image"
         body, content_type = _multipart(
             fields, [(name, f"image-{i}.{mime.split('/')[-1]}", mime, data) for i, (data, mime) in enumerate(pictures, 1)]
@@ -303,7 +348,7 @@ class OpenAIImagesProvider(IntegrationProvider):
 
 
 def _usage(payload: dict, model: str) -> dict:
-    """The call's token usage, which Marvin logs against the AI spend (the images API reports it)."""
+    """The call's token usage, which Marvin records with its cost (the images API reports it)."""
     u = payload.get("usage") or {}
     input_tokens, output_tokens = u.get("input_tokens", 0), u.get("output_tokens", 0)
     return {
