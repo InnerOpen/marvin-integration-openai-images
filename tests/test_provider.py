@@ -241,3 +241,39 @@ def test_a_steps_own_size_wins_over_the_connections_for_generate_and_edit_and_a_
     assert http.last["json"]["size"] == "auto"
     with pytest.raises(ValueError, match="size must be like 1536x1024"):
         OpenAIImagesProvider().run_action("generate", {"prompt": "x", "size": "huge"}, _ctx(config={"model": "gpt-image-2"}))
+
+
+def _edit_with(args, config, http):
+    return OpenAIImagesProvider().run_action("edit", {"prompt": "add snow", "image_b64": _FAKE_B64, **args}, _ctx(config=config, http=http))
+
+
+def _field(http, field):
+    marker = f'name="{field}"\r\n\r\n'.encode()
+    body = http.last["data"]
+    return body.split(marker, 1)[1].split(b"\r\n", 1)[0].decode() if marker in body else None
+
+
+def test_edit_takes_the_connections_quality_and_format_and_a_step_may_override_them():
+    config = {"model": "gpt-image-2", "quality": "low", "output_format": "webp"}
+    http = _StubHttp()
+    _edit_with({}, config, http)
+    assert (_field(http, "quality"), _field(http, "output_format"), _field(http, "background")) == ("low", "webp", None)
+    http = _StubHttp()
+    _edit_with({"quality": "high", "output_format": "jpeg"}, config, http)
+    assert (_field(http, "quality"), _field(http, "output_format")) == ("high", "jpeg")
+
+
+def test_edit_keeps_a_transparent_background_in_png_unless_the_step_says_otherwise():
+    config = {"model": "gpt-image-1-mini", "output_format": "jpeg"}
+    http = _StubHttp()
+    _edit_with({"background": "transparent"}, config, http)
+    assert (_field(http, "output_format"), _field(http, "background")) == ("png", "transparent")
+    with pytest.raises(ValueError, match="transparent background needs png or webp"):
+        _edit_with({"background": "transparent", "output_format": "jpeg"}, config, _StubHttp())
+    with pytest.raises(ValueError, match="quality must be one of"):
+        _edit_with({"quality": "ultra"}, config, _StubHttp())
+
+
+def test_edit_declares_the_quality_and_format_a_step_may_set():
+    edit = next(a for a in OpenAIImagesProvider.actions if a.key == "edit")
+    assert {"quality", "output_format", "background"} <= set(edit.input_schema["properties"])

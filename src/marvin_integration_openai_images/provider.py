@@ -41,6 +41,30 @@ def _size(args: dict, cfg: dict) -> str:
 
 
 _FORMATS = ("png", "jpeg", "webp")
+
+
+def _options(args: dict, cfg: dict, model: str) -> dict:
+    """`quality`, `output_format` and `background` for a generate or edit request: the step's own, else the connection's.
+    Only the gpt-image models take them (dall-e-* don't)."""
+    if not model.startswith("gpt-image"):
+        return {}
+    quality = args.get("quality") or cfg.get("quality") or "auto"
+    fmt = args.get("output_format") or cfg.get("output_format") or "png"
+    background = args.get("background") or "auto"
+    if quality not in _QUALITIES or fmt not in _FORMATS:
+        raise ValueError(f"quality must be one of {', '.join(_QUALITIES)} and output_format one of {', '.join(_FORMATS)}.")
+    if background == "transparent" and fmt == "jpeg":
+        raise ValueError("A transparent background needs png or webp, not jpeg.")
+    return {"quality": quality, "output_format": fmt, **({"background": background} if background != "auto" else {})}
+
+
+_QUALITY_INPUT = {
+    "type": "string",
+    "title": "Quality",
+    "enum": list(_QUALITIES),
+    "description": "low is quick and cheap, high is slow and detailed; default from the connection.",
+}
+_FORMAT_INPUT = {"type": "string", "title": "Picture format", "enum": list(_FORMATS), "description": "Default from the connection."}
 _MAX_EDIT_BYTES = 50 * 1024 * 1024  # the edits API's limit per image
 _MAX_EDIT_IMAGES = 16  # …and how many pictures one edit can go by
 # Image generation is slow — set a generous timeout (the resolver caps wall-clock on its side).
@@ -107,18 +131,8 @@ class OpenAIImagesProvider(IntegrationProvider):
                         "title": "Size (pixels)",
                         "description": "This step's own size, e.g. 1536x1024 (landscape), 1024x1536 (portrait), 1024x1024 or auto; default from the connection.",
                     },
-                    "quality": {
-                        "type": "string",
-                        "title": "Quality",
-                        "enum": list(_QUALITIES),
-                        "description": "low is quick and cheap, high is slow and detailed; default from the connection.",
-                    },
-                    "output_format": {
-                        "type": "string",
-                        "title": "Picture format",
-                        "enum": list(_FORMATS),
-                        "description": "Default from the connection.",
-                    },
+                    "quality": _QUALITY_INPUT,
+                    "output_format": _FORMAT_INPUT,
                     "background": {
                         "type": "string",
                         "title": "Background",
@@ -152,6 +166,8 @@ class OpenAIImagesProvider(IntegrationProvider):
                         "title": "Size (pixels)",
                         "description": "This step's own size, e.g. 1536x1024 (landscape), 1024x1536 (portrait), 1024x1024 or auto; default from the connection.",
                     },
+                    "quality": _QUALITY_INPUT,
+                    "output_format": _FORMAT_INPUT,
                     "image_b64": {"type": "string", "title": "The picture (filled in from the step's source)"},
                     "image_mime": {"type": "string", "title": "Its type", "default": "image/png"},
                     "reference_images": {
@@ -229,15 +245,7 @@ class OpenAIImagesProvider(IntegrationProvider):
         # No response_format: newer image endpoints reject it. gpt-image-1 returns b64_json;
         # dall-e-* return a URL. run_action normalizes both below.
         body = {"model": model, "prompt": prompt, "n": int((args or {}).get("count") or 1), "size": _size(args, cfg)}
-        if model.startswith("gpt-image"):  # the gpt-image models take these; dall-e-* don't
-            quality = (args or {}).get("quality") or cfg.get("quality") or "auto"
-            fmt = (args or {}).get("output_format") or cfg.get("output_format") or "png"
-            background = (args or {}).get("background") or "auto"
-            if quality not in _QUALITIES or fmt not in _FORMATS:
-                raise ValueError(f"quality must be one of {', '.join(_QUALITIES)} and output_format one of {', '.join(_FORMATS)}.")
-            if background == "transparent" and fmt == "jpeg":
-                raise ValueError("A transparent background needs png or webp, not jpeg.")
-            body.update({"quality": quality, "output_format": fmt, **({"background": background} if background != "auto" else {})})
+        body.update(_options(args or {}, cfg, model))
 
         try:
             resp = ctx.http.post(_ENDPOINT, json=body, headers={"Authorization": f"Bearer {ctx.secret}"}, timeout=_TIMEOUT)
@@ -288,15 +296,10 @@ class OpenAIImagesProvider(IntegrationProvider):
             raise ValueError("No picture to go by: set the workflow step's source or references.")
         cfg = ctx.config or {}
         model = self._model(ctx)
-        background = args.get("background") or "auto"
-        fields = {
-            "model": model,
-            "prompt": prompt,
-            "size": _size(args, cfg),
-            "background": background,
-            # A transparent background needs a format with alpha.
-            "output_format": "png" if background == "transparent" else cfg.get("output_format") or "png",
-        }
+        # A transparent edit comes back as png unless the step itself asks for another format.
+        if args.get("background") == "transparent":
+            cfg = {**cfg, "output_format": "png"}
+        fields = {"model": model, "prompt": prompt, "size": _size(args, cfg), **_options(args, cfg, model)}
         if model.startswith("gpt-image-1.5"):  # only this one takes it high; gpt-image-2 refuses the field, 1-mini is always low
             fields["input_fidelity"] = args.get("fidelity") or "high"
         name = "image[]" if len(pictures) > 1 else "image"
