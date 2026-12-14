@@ -11,7 +11,6 @@ Pure with respect to Marvin — it gets the API key + config + http, and returns
 
 import base64
 import re
-import uuid
 from datetime import UTC, date, datetime
 from typing import ClassVar
 
@@ -23,6 +22,7 @@ from marvin_integration_sdk import (
     ProviderAction,
     register_provider,
 )
+from marvin_integration_sdk.http import FormPart, encode_multipart
 
 _ENDPOINT = "https://api.openai.com/v1/images/generations"
 _EDIT_ENDPOINT = "https://api.openai.com/v1/images/edits"
@@ -334,9 +334,10 @@ class OpenAIImagesProvider(IntegrationProvider):
             cfg = {**cfg, "output_format": "png"}
         fields = {"model": model, "prompt": prompt, "size": _size(args, cfg), **_options(args, cfg, model)}
         name = "image[]" if len(pictures) > 1 else "image"
-        body, content_type = _multipart(
-            fields, [(name, f"image-{i}.{mime.split('/')[-1]}", mime, data) for i, (data, mime) in enumerate(pictures, 1)]
-        )
+        parts = [FormPart(k, v) for k, v in fields.items()]
+        for i, (data, mime) in enumerate(pictures, 1):
+            parts.append(FormPart(name, data, filename=f"image-{i}.{mime.split('/')[-1]}", content_type=mime))
+        body, content_type = encode_multipart(parts)
         payload = self._post(ctx, _EDIT_ENDPOINT, "edit request", data=body, content_type=content_type)
         first = next(iter(payload.get("data") or []), {})
         if not first.get("b64_json"):
@@ -381,17 +382,3 @@ def _pictures(args: dict) -> list[tuple[bytes, str]]:
             raise ValueError("A picture is over 50 MB, the most the edits API takes.")
         out.append((data, mime or "image/png"))
     return out
-
-
-def _multipart(fields: dict, files: list[tuple[str, str, str, bytes]]) -> tuple[bytes, str]:
-    """A multipart/form-data body (the edits endpoint takes each picture as a file part) and its Content-Type."""
-    boundary = f"marvin-{uuid.uuid4().hex}"
-    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields.items()]
-    for name, filename, mime, data in files:
-        parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\nContent-Type: {mime}\r\n\r\n'.encode()
-            + data
-            + b"\r\n"
-        )
-    parts.append(f"--{boundary}--\r\n".encode())
-    return b"".join(parts), f"multipart/form-data; boundary={boundary}"

@@ -10,3 +10,6 @@ class TestContract(IntegrationContract):
     @pytest.fixture
     def provider(self):
         return OpenAIImagesProvider()
+
+    def test_declares_its_logo(self, provider):
+        assert provider.logo == "logo.svg"
