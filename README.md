@@ -1,6 +1,6 @@
 # marvin-integration-openai-images
 
-A **capability** integration for [Marvin](https://claude.ai/code): generate images from a text
+A **capability** integration for [Marvin](https://github.com/InnerOpen/marvin): generate images from a text
 prompt, or edit a picture (remove its background, set it in a new scene, make a variant), via the
 OpenAI image API. Advertises the `image.generate` and `image.edit` capabilities, so Marvin's
 workflows and media resolver can discover and invoke it uniformly.
@@ -35,7 +35,7 @@ The guide (`guide.md`, SDK 0.9.0) tells Marvin's agents the models, the cost and
 | **Capabilities** | `image.generate` (`generate`), `image.edit` (`edit`) |
 | **Credential** | `api_key` — an OpenAI API key |
 | **Config** | `model` (default `gpt-image-2`), `size` (default `1024x1024`) |
-| **generate** | in `{prompt, count?}` → out `{images: [{image_b64 \| url}]}` |
+| **generate** | in `{prompt, count?}` → out `{images: [{image_b64}]}` |
 | **edit** | in `{prompt, image_b64, image_mime?, quality?, output_format?, background? auto\|transparent\|opaque, fidelity? high\|low}` → out `{image_b64}`; the picture goes to `/v1/images/edits` as a file, with `input_fidelity` (default high) so its details stay; a transparent background comes back as PNG. In a Marvin workflow, the integration step's `source` fills `image_b64`, and the result is kept as a version of that picture. |
 | **Cost / approval** | both `cost_hint="paid"`, `requires_approval=True` |
 

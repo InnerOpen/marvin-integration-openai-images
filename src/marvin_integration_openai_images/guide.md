@@ -8,7 +8,7 @@ step; from the bubble or Ask they wait for the user's yes.
 
 - **API key**: an OpenAI key (`sk-…`) whose project has image access.
 - **Model**: `gpt-image-2` for finals (the current model), `gpt-image-1-mini` for drafts and variants (under half the
-  price). There is no "gpt-image-2 mini". `dall-e-*` still work but take none of the options below.
+  price). There is no "gpt-image-2 mini".
 - **Size**: `1024x1024` (square), `1536x1024` (landscape), `1024x1536` (portrait) or `auto`.
 - **Quality** (`auto`, `low`, `medium`, `high`) and **Picture format** (`png`, `jpeg`, `webp`) are the connection's
   defaults; a step may override them per call.

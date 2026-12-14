@@ -25,14 +25,12 @@ class _StubHttp:
         if url.endswith("/v1/models"):
             return Response(
                 status_code=200,
-                content=_json.dumps(
-                    {"data": [{"id": m} for m in ("gpt-4.1", "gpt-image-1", "gpt-image-1-mini", "gpt-image-2", "dall-e-3")]}
-                ).encode(),
+                content=_json.dumps({"data": [{"id": m} for m in ("gpt-4.1", "gpt-image-1", "gpt-image-1-mini", "gpt-image-2")]}).encode(),
             )
         model = url.rsplit("/", 1)[1]
         if self.status == 401:
             return Response(status_code=401, content=b'{"error":"bad key"}')
-        return Response(status_code=200 if model in ("gpt-image-1", "gpt-image-1-mini", "gpt-image-2", "dall-e-3") else 404, content=b"{}")
+        return Response(status_code=200 if model in ("gpt-image-1", "gpt-image-1-mini", "gpt-image-2") else 404, content=b"{}")
 
     def post(self, url, *, json=None, data=None, headers=None, timeout=15):
         import json as _json
@@ -67,7 +65,7 @@ def test_list_models_is_free_and_says_whether_the_configured_model_is_usable():
     action = next(a for a in OpenAIImagesProvider.actions if a.key == "list_models")
     assert action.cost_hint == "free" and not action.requires_approval
     out = OpenAIImagesProvider().run_action("list_models", {}, _ctx(config={"model": "gpt-image-2"}))
-    assert out == {"models": ["dall-e-3", "gpt-image-1", "gpt-image-1-mini", "gpt-image-2"], "configured": "gpt-image-2", "available": True}
+    assert out == {"models": ["gpt-image-1", "gpt-image-1-mini", "gpt-image-2"], "configured": "gpt-image-2", "available": True}
     assert OpenAIImagesProvider().run_action("list_models", {}, _ctx(config={"model": "gpt-image-9"}))["available"] is False
 
 
@@ -86,9 +84,6 @@ def test_generate_sends_quality_format_and_background_for_gpt_image_models():
         _ctx(config={"model": "gpt-image-1-mini", "output_format": "webp"}, http=http),
     )
     assert (http.last["json"]["quality"], http.last["json"]["output_format"], http.last["json"]["background"]) == ("auto", "webp", "transparent")
-    http = _StubHttp()
-    OpenAIImagesProvider().run_action("generate", {"prompt": "a lantern", "quality": "high"}, _ctx(config={"model": "dall-e-3"}, http=http))
-    assert "quality" not in http.last["json"] and "output_format" not in http.last["json"]  # dall-e takes none of these
     with pytest.raises(ValueError, match="transparent background needs png or webp"):
         OpenAIImagesProvider().run_action(
             "generate", {"prompt": "x", "background": "transparent", "output_format": "jpeg"}, _ctx(config={"model": "gpt-image-2"})
@@ -116,12 +111,6 @@ def test_generate_returns_canonical_output():
     assert http.last["json"]["n"] == 1
     assert http.last["headers"]["Authorization"].startswith("Bearer ")
     assert http.last["timeout"] == 120
-
-
-def test_generate_passes_through_url_form():
-    http = _StubHttp(payload={"data": [{"url": "https://img.example/1.png"}]})
-    out = OpenAIImagesProvider().run_action("generate", {"prompt": "x"}, _ctx(http=http))
-    assert out["images"] == [{"url": "https://img.example/1.png"}]
 
 
 def test_generate_requires_prompt():

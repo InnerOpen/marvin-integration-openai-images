@@ -43,11 +43,8 @@ def _size(args: dict, cfg: dict) -> str:
 _FORMATS = ("png", "jpeg", "webp")
 
 
-def _options(args: dict, cfg: dict, model: str) -> dict:
-    """`quality`, `output_format` and `background` for a generate or edit request: the step's own, else the connection's.
-    Only the gpt-image models take them (dall-e-* don't)."""
-    if not model.startswith("gpt-image"):
-        return {}
+def _options(args: dict, cfg: dict) -> dict:
+    """`quality`, `output_format` and `background` for a generate or edit request: the step's own, else the connection's."""
     quality = args.get("quality") or cfg.get("quality") or "auto"
     fmt = args.get("output_format") or cfg.get("output_format") or "png"
     background = args.get("background") or "auto"
@@ -242,21 +239,15 @@ class OpenAIImagesProvider(IntegrationProvider):
 
         cfg = ctx.config or {}
         model = self._model(ctx)
-        # No response_format: newer image endpoints reject it. gpt-image-1 returns b64_json;
-        # dall-e-* return a URL. run_action normalizes both below.
+        # No response_format: newer image endpoints reject it, and the gpt-image models return b64_json.
         body = {"model": model, "prompt": prompt, "n": int((args or {}).get("count") or 1), "size": _size(args, cfg)}
-        body.update(_options(args or {}, cfg, model))
+        body.update(_options(args or {}, cfg))
 
         payload = self._post(ctx, _ENDPOINT, "request", json=body)
-        images: list[dict] = []
-        for item in payload.get("data", []):
-            if item.get("b64_json"):
-                images.append({"image_b64": item["b64_json"]})
-            elif item.get("url"):
-                images.append({"url": item["url"]})
+        images = [{"image_b64": item["b64_json"]} for item in payload.get("data", []) if item.get("b64_json")]
 
         # Surface usage so the core can log cost against the monthly AI spend (data only — the
-        # provider stays DB-free). The images API returns token usage for gpt-image-* models.
+        # provider stays DB-free). The images API returns token usage.
         return {"images": images, "usage": _usage(payload, model)}
 
     @staticmethod
@@ -278,7 +269,7 @@ class OpenAIImagesProvider(IntegrationProvider):
         if not resp.ok:
             raise ValueError(f"OpenAI returned HTTP {resp.status_code}: {resp.text[:200]}")
         ids = sorted(m.get("id") for m in (resp.json().get("data") or []) if isinstance(m, dict) and m.get("id"))
-        models = [i for i in ids if "image" in i or i.startswith("dall-e")]
+        models = [i for i in ids if "image" in i]
         configured = self._model(ctx)
         return {"models": models, "configured": configured, "available": configured in models}
 
@@ -294,7 +285,7 @@ class OpenAIImagesProvider(IntegrationProvider):
         # A transparent edit comes back as png unless the step itself asks for another format.
         if args.get("background") == "transparent":
             cfg = {**cfg, "output_format": "png"}
-        fields = {"model": model, "prompt": prompt, "size": _size(args, cfg), **_options(args, cfg, model)}
+        fields = {"model": model, "prompt": prompt, "size": _size(args, cfg), **_options(args, cfg)}
         if model.startswith("gpt-image-1.5"):  # only this one takes it high; gpt-image-2 refuses the field, 1-mini is always low
             fields["input_fidelity"] = args.get("fidelity") or "high"
         name = "image[]" if len(pictures) > 1 else "image"
@@ -303,16 +294,16 @@ class OpenAIImagesProvider(IntegrationProvider):
         )
         payload = self._post(ctx, _EDIT_ENDPOINT, "edit request", data=body, content_type=content_type)
         first = next(iter(payload.get("data") or []), {})
-        if not first.get("b64_json") and not first.get("url"):
+        if not first.get("b64_json"):
             raise ValueError("OpenAI images returned no picture.")
         return {
-            **({"image_b64": first["b64_json"]} if first.get("b64_json") else {"url": first["url"]}),
+            "image_b64": first["b64_json"],
             "usage": _usage(payload, model),
         }
 
 
 def _usage(payload: dict, model: str) -> dict:
-    """The call's token usage, which Marvin logs against the AI spend (the images API reports it for gpt-image models)."""
+    """The call's token usage, which Marvin logs against the AI spend (the images API reports it)."""
     u = payload.get("usage") or {}
     input_tokens, output_tokens = u.get("input_tokens", 0), u.get("output_tokens", 0)
     return {
